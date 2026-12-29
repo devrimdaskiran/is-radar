@@ -118,3 +118,20 @@ def test_regressions_from_first_live_run(profile, settings):
             "Başvurular elektronik ortamda alınacaktır.")
     r = evaluate_kamu("Sayıştay 16 sözleşmeli personel alacak", body, extract_fields("Sayıştay", body), profile, settings, today=TODAY)
     assert r.score < settings["bildirim"]["kamu_min_puan"]
+
+
+def test_kariyernet_listing_meta_is_stripped(profile):
+    """Kariyer.net bağlantı metnindeki şirket + il + 'İş Yerinde Tam zamanlı ... gün' künyesi unvana karışmamalı."""
+    from radar.textnorm import split_title_company
+    t, comp = split_title_company(
+        "Mali İşler Yöneticisi Çatalbaş Elektrik Enerji San. Tic. Ltd. Şti. Adana İş Yerinde Tam zamanlı update 19 gün")
+    assert t == "Mali İşler Yöneticisi" and comp.startswith("Çatalbaş")
+    # Şirket adındaki "Elektrik" artık unvan sanılmaz → ön filtre ilanı eler
+    f = extract_fields(t, "")
+    assert prefilter(t, "", profile, f, None, today=TODAY)[0] is False
+    t, comp = split_title_company("Elektrik Bakım Teknisyeni Gizli Firma Adana +4 il daha İş Yerinde Tam zamanlı update 2 gün")
+    assert (t, comp) == ("Elektrik Bakım Teknisyeni", "Gizli Firma")
+    t, comp = split_title_company(
+        "Kalite Kontrol Şefi HALITLAR SAĞLIK SAN. LTD. ŞTİ Gaziantep İş Yerinde Ort. 2 günde dönüyor Tam zamanlı 3 gün")
+    assert t == "Kalite Kontrol Şefi" and "Gaziantep" not in comp
+    assert split_title_company("Mekatronik Teknikeri") == ("Mekatronik Teknikeri", None)
