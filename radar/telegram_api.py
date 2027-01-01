@@ -17,6 +17,20 @@ class TelegramError(RuntimeError):
     pass
 
 
+def split_text(text: str, size: int = 3900) -> list[str]:
+    """Uzun mesajı satır sonlarından böler (HTML etiketi ortadan kesilirse Telegram mesajı reddeder)."""
+    out, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > size:
+            out, cur, line = out + ([cur] if cur else []) + [line[:size]], "", line[size:]
+        if cur and len(cur) + 1 + len(line) > size:
+            out.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    return out + [cur] if cur or not out else out
+
+
 class Telegram:
     def __init__(self, token: str, client: httpx.Client | None = None):
         self.token = re.sub(r"\s+", "", token or "")
@@ -45,7 +59,7 @@ class Telegram:
     # --- kısayollar
     def send(self, chat_id, text: str, buttons: list[list[dict]] | None = None) -> int | None:
         last = None
-        chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
+        chunks = split_text(text)
         for i, ch in enumerate(chunks):
             params = {"chat_id": chat_id, "text": ch, "parse_mode": "HTML", "disable_web_page_preview": True}
             if buttons and i == len(chunks) - 1:

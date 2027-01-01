@@ -340,3 +340,11 @@ def test_unknown_button_command_is_ignored(env):
         set_setting(s, "tg.chat_id", "7")
         r.handle_updates(s)
         assert not tg.sent and not getset(s, "radar.paused", False)
+
+
+def test_long_messages_split_on_lines():
+    from radar.telegram_api import split_text
+    text = "\n".join(f'• <a href="https://ornek.net/{i}">{"x" * 90}</a>' for i in range(120))
+    parts = split_text(text)
+    assert len(parts) > 2 and all(len(p) <= 3900 and p.count("<a ") == p.count("</a>") for p in parts)
+    assert "\n".join(parts) == text and split_text("") == [""]

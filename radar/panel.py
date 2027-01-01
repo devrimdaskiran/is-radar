@@ -4,6 +4,7 @@ Panel tek mesajdır; her turda yerinde güncellenir (yeni mesaj atılmaz). Silin
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -11,6 +12,7 @@ from sqlalchemy import func, select
 from .db import Job, LlmUsage, Notification, Source
 from .formatting import E
 from .queries import latest_evals
+from .textnorm import fold
 
 ACTIONS_URL = "https://github.com/devrimdaskiran/is-radar/actions/workflows/radar.yml"
 
@@ -60,11 +62,11 @@ def unread(j: Job) -> bool:
     return j.sector == "kamu" and (j.fields or {}).get("_detay") == "özet"
 
 
-def unread_jobs(s, now: datetime, days: int = 10, limit: int = 20) -> list[Job]:
+def unread_jobs(s, now: datetime, days: int = 10) -> list[Job]:
     rows = s.scalars(select(Job).where(Job.sector == "kamu", Job.status == "aktif",
                                        Job.first_seen >= now - timedelta(days=days)).order_by(Job.id.desc())).all()
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return [j for j in rows if unread(j) and not (j.deadline and j.deadline < today)][:limit]
+    return [j for j in rows if unread(j) and not (j.deadline and j.deadline < today)]
 
 
 def last_sent(s) -> datetime | None:
@@ -146,8 +148,13 @@ def unread_text(s, now: datetime) -> str:
         return "👀 <b>Elle bakılacaklar</b>\n\nŞu an yok."
     out = ["👀 <b>Elle bakılacak kamu ilanları</b>",
            "<i>Şartları sitede resim olarak durduğu ya da sayfa açılmadığı için okuyamadım. Uygun olup olmadığını bilmiyorum.</i>", ""]
-    for j in rows:
+    # kendi alanına ya da bölgesine değinenler üstte; gerisi en yeniden eskiye
+    near = r"gaziantep|kilis|sanliurfa|kahramanmaras|adiyaman|osmaniye|adana|hatay|teknisyen|tekniker|elektrik|daimi|surekli|tcdd"
+    rows.sort(key=lambda j: not re.search(near, fold(j.title)))
+    for j in rows[:25]:
         url = next((l.url for l in j.links if l.url.startswith("http")), "")
         t = f'<a href="{E(url)}">{E(j.title[:110])}</a>' if url else E(j.title[:110])
         out.append(f"• {t}" + (f" (son: {j.deadline:%d.%m})" if j.deadline else ""))
+    if len(rows) > 25:
+        out.append(f"\n…ve {len(rows) - 25} ilan daha: https://ilan.memurlar.net/")
     return "\n".join(out)
