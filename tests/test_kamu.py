@@ -123,3 +123,34 @@ def test_kamu_end_to_end_queue_and_card(session, profile, settings):
     assert "KAMU İLANI" in txt and "05.12.2026" in txt
     assert parse_query("kamu ilanları").sector == "kamu"
     assert [j.title for j, _ in find_jobs(session, JobFilter(sector="kamu"), now=TODAY)] == [job.title]
+
+
+def test_kpss_type_is_not_a_minimum_score():
+    """'P93 puan türü' ifadesi 'en az 93 puan' sanılmamalı."""
+    from radar.kamu import kpss_min
+    from radar.textnorm import fold
+    k = lambda t: kpss_min(fold(t))
+    assert k("Ön lisans mezunları için KPSSP93 puanları esas alınacaktır.") is None
+    assert k("KPSS P93 puan türünden en az 70 (yetmiş) puan almış olmak") == 70
+    assert k("KPSSP93 puan türünden asgari 60 (altmış) ve üzerinde puan") == 60
+    assert k("lisans için KPSSP3, ön lisans için KPSSP93 ve lise için KPSSP94 puan türünden en az 60") == 60
+    assert k("2026 KPSS-P94 puanı esas alındığından en az 80 puan") is None
+    assert k("KPSS'den en az 65 puan almış olmak") == 65
+
+
+def test_kvkk_form_is_not_ad_text():
+    """Şartları görsel olan ilanda sitenin KVKK PDF'i ilan metni sayılmamalı; ilan 'okunamadı' kalmalı."""
+    page = """<html><body><div class="menu">4/B İlanları Akademik İlanlar</div><h1>Boztepe 7 İşçi Alacak</h1>
+    <p>Son başvuru tarihi 22 Aralık 2026</p><img src="/documents/1.jpg"><a href="/kvkk-basvuru-formu.pdf">KVKK</a></body></html>"""
+    asked = []
+
+    def h(req):
+        asked.append(req.url.path)
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=page if "/ilan/" in req.url.path else '<a href="/ilan/12/x.html">Boztepe 7 İşçi Alacak</a>')
+    http = PoliteClient(delay_s=0, client=httpx.Client(transport=httpx.MockTransport(h)))
+    col = AnnouncementCollector({"sayfalar": [{"ad": "m", "url": "https://m.net/", "ilan_deseni": r"/ilan/(\d+)/"}]}, Secrets(), client=http)
+    p = col.fetch()[0]
+    assert p.description == "" and p.detail_level == "özet" and p.deadline == datetime(2026, 12, 22)
+    assert not any(a.endswith(".pdf") for a in asked)

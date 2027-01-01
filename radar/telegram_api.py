@@ -72,6 +72,32 @@ class Telegram:
         except TelegramError:
             pass
 
+    def edit_text(self, chat_id, message_id, text: str, buttons=None) -> bool:
+        """Mesajı yerinde günceller. Dönüş False ise mesaj artık yok (silinmiş): yenisi gönderilmeli."""
+        try:
+            self.call("editMessageText", chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
+                      disable_web_page_preview=True, reply_markup={"inline_keyboard": buttons or []})
+        except TelegramError as e:
+            if "message to edit not found" in str(e) or "can't be edited" in str(e):
+                return False
+            if "not modified" not in str(e):
+                log.warning("Panel güncellenemedi: %s", e)
+        return True
+
+    def pin(self, chat_id, message_id) -> bool:
+        try:
+            self.call("pinChatMessage", chat_id=chat_id, message_id=message_id, disable_notification=True)
+            return True
+        except TelegramError as e:
+            log.warning("Mesaj sabitlenemedi: %s", e)
+            return False
+
+    def unpin(self, chat_id, message_id) -> None:
+        try:
+            self.call("unpinChatMessage", chat_id=chat_id, message_id=message_id)
+        except TelegramError:
+            pass
+
     def set_commands(self, commands: list[tuple[str, str]]) -> None:
         try:
             self.call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])

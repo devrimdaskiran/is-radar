@@ -82,6 +82,24 @@ def program_hits(text: str) -> list[tuple[str, str]]:
     return hits
 
 
+def kpss_min(ft: str) -> int | None:
+    """Ön lisans (P93) için istenen en düşük KPSS puanı. 'P93 puan türü' ifadesindeki 93 puan sayılmaz.
+
+    İlanda birden fazla kadro varsa en düşüğü alınır. P93 için sayı bulunamazsa genel KPSS alt sınırına bakılır;
+    yalnızca başka puan türü (P3, P94) yazıyorsa None döner."""
+    num = r"(?:en az|asgari|en dusuk)\s+(\d{2})(?![\d])"
+    vals = []
+    for m in re.finditer(r"p\s?93(?!\d)", ft):
+        win = re.split(r"\.\s|;", ft[m.end():m.end() + 140])[0]
+        n = re.search(num, win)
+        if n:
+            vals.append(int(n.group(1)))
+    if not vals and not re.search(r"p\s?(?:3|9[34])(?!\d)", ft):
+        vals = [int(n) for n in re.findall(r"kpss[^.;]{0,100}?" + num, ft)]
+    vals = [v for v in vals if 40 <= v <= 100]
+    return min(vals) if vals else None
+
+
 def _quote(text: str, pattern: str) -> str | None:
     for s in sentences(text):
         if re.search(pattern, fold(s)):
@@ -155,14 +173,13 @@ def evaluate_kamu(title: str, description: str, fields: dict, profile: Profile, 
         else:
             ptypes = sorted(set(re.findall(r"kpss\s*p\s?(\d{1,3})|p(9[34]|3)(?![0-9])", ft)) - {("", "")})
             pts = sorted({a or b for a, b in ptypes})
-            mins = re.findall(r"(\d{2})(?:[,.]\d+)? (?:ve uzeri )?puan", ft)
             mine = kp.get("kpss_p93")
             q = _quote(text, r"kpss")
             if mine is None:
                 checks.append(Check("KPSS", VERIFY, f"KPSS isteniyor{(' (P' + ', P'.join(pts) + ')') if pts else ''}; "
                                     "profilinde KPSS puanın yok, kendin kontrol et.", q))
             else:
-                need = min((int(x) for x in mins if 40 <= int(x) <= 100), default=None)
+                need = kpss_min(ft)
                 if need and float(mine) < need:
                     checks.append(Check("KPSS", NO, f"En az {need} KPSS puanı isteniyor; senin P93 puanın {mine}.", q))
                 else:

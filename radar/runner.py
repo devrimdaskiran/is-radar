@@ -25,6 +25,7 @@ from .config import DATA_DIR, ROOT, load_secrets
 from .db import (APPLICATION_STATES, Application, Evaluation, Feedback, Job, JobLink, Notification, Setting, Source,
                  set_setting)
 from .formatting import E, card, fmt_date, in_quiet_hours, keyboard_rows, short
+from .panel import BUTTON_COMMANDS, check_text, panel_buttons, panel_text, unread_text
 from .queries import JobFilter, find_jobs, latest_evals, parse_query, stats
 from .telegram_api import Telegram, TelegramError
 
@@ -33,10 +34,12 @@ TZ = ZoneInfo("Europe/Istanbul")
 STATE_ENC = ROOT / "state" / "radar.db.enc"
 DB = DATA_DIR / "radar.db"
 
-COMMANDS = [("jobs", "Uygun özel sektör ilanları"), ("kamu", "Kamu ilanları (KPSS, POMEM, MSB, belediye...)"), ("best", "En yüksek puanlılar"), ("today", "Bugün bulunanlar"),
+COMMANDS = [("panel", "Kontrol paneli (butonlar)"), ("jobs", "Uygun özel sektör ilanları"), ("kamu", "Kamu ilanları (KPSS, POMEM, MSB, belediye...)"), ("best", "En yüksek puanlılar"), ("today", "Bugün bulunanlar"),
             ("week", "Son 7 gün"), ("career", "Kariyer fırsatları"), ("search", "Ara: /search Gaziantep bakım"),
             ("favorites", "Favoriler"), ("applications", "Başvurularım"), ("stats", "İstatistikler"),
-            ("sources", "Kaynak durumu"), ("settings", "Ayarlar"), ("profile", "Profilim"), ("pause", "Duraklat"),
+            ("sources", "Kaynak durumu"), ("settings", "Ayarlar"), ("profile", "Profilim"), ("scan", "Hemen tara"), ("check", "Sistemi kontrol et"),
+            ("elle", "Şartı okunamayan kamu ilanları"), ("mute", "Bildirimleri sessize al"), ("unmute", "Sesi aç"),
+            ("stop", "ACİL DURDUR"), ("pause", "Taramayı duraklat"),
             ("resume", "Devam et"), ("help", "Yardım")]
 
 
@@ -93,6 +96,7 @@ class Runner:
     def __init__(self, app, tg: Telegram):
         self.app, self.tg = app, tg
         self.chat = None
+        self.pressed: list[str] = []
 
     # sahip sohbeti: TELEGRAM_CHAT_ID secret'ı > kayıtlı sohbet > ilk /start yazan
     def owner(self, s):
@@ -150,6 +154,33 @@ class Runner:
         if cmd == "/start":
             self.send(self.welcome(s))
             set_setting(s, "tg.welcomed", True)
+            self.new_panel(s)
+        elif cmd == "/panel":
+            self.new_panel(s)
+        elif cmd == "/check":
+            self.send(check_text(s, now(), bool(getset(s, "radar.paused", False)), st))
+        elif cmd == "/elle":
+            self.send(unread_text(s, now()))
+        elif cmd == "/scan":
+            last = getset(s, "radar.last_force")
+            if getset(s, "radar.paused", False):
+                self.send("⏸ Tarama durdurulmuş. Önce ▶️ Devam ettir'e bas.")
+            elif last and now() - datetime.fromisoformat(last) < timedelta(minutes=55):
+                self.send("🔄 Son bir saat içinde zaten elle tarama yapıldı. Siteler engellemesin diye saatte bir kez yapıyorum.")
+            else:
+                set_setting(s, "radar.force", True)
+                self.send("🔄 Bütün kaynaklar şimdi taranıyor; birkaç dakika sürer. Uygun ilan çıkarsa gelir.")
+        elif cmd == "/mute":
+            set_setting(s, "bildirim.aktif", False)
+            self.send("🔕 Bildirimler sessizde. Tarama sürüyor; ilanlar birikir, sesi açınca gelir.")
+        elif cmd == "/unmute":
+            set_setting(s, "bildirim.aktif", True)
+            self.send("🔔 Bildirimler açık.")
+        elif cmd == "/stop":
+            set_setting(s, "radar.paused", True)
+            set_setting(s, "bildirim.aktif", False)
+            self.send("🛑 <b>Acil durduruldu.</b> Tarama, bildirim ve günlük özet kapalı; kayıtların duruyor. "
+                      "Açmak için paneldeki ▶️ Devam ettir.")
         elif cmd == "/help":
             self.send("<b>Komutlar</b>\n" + "\n".join(f"/{c} – {d}" for c, d in COMMANDS) +
                       "\n\nDoğal dilde de yazabilirsin: “Gaziantep'te deneyim istemeyen işler”, “son 3 günde otomasyon ilanları”."
@@ -213,7 +244,8 @@ class Runner:
             self.send("⏸ Otomatik tarama duraklatıldı. /resume ile devam.")
         elif cmd == "/resume":
             set_setting(s, "radar.paused", False)
-            self.send("▶️ Tarama devam ediyor.")
+            set_setting(s, "bildirim.aktif", True)
+            self.send("▶️ Tarama ve bildirimler açık.")
         elif cmd:
             self.send("Bu komutu tanımıyorum. /help yaz.")
         else:
@@ -224,6 +256,42 @@ class Runner:
                 self.send(f"Bu kriterlere uyan başvurulabilir ilan sayısı: <b>{len(rows)}</b>")
             else:
                 self.send(self.list_msg(s, "Sonuçlar", f))
+
+    # ---- sabit panel
+    def new_panel(self, s) -> None:
+        """Yeni panel gönderir, sabitler; eskisinin sabitini kaldırır."""
+        old = getset(s, "tg.panel_id")
+        mid = self.send(*self.panel_view(s))
+        if not mid:
+            return
+        if old:
+            self.tg.unpin(self.chat, old)
+        set_setting(s, "tg.panel_id", mid)
+        set_setting(s, "tg.panel_pinned", self.tg.pin(self.chat, mid))
+
+    def panel_view(self, s):
+        st, paused = self.app.settings(s), bool(getset(s, "radar.paused", False))
+        return panel_text(s, now(), paused, st), panel_buttons(paused, st["bildirim"]["aktif"])
+
+    def refresh_panel(self, s) -> None:
+        mid = getset(s, "tg.panel_id")
+        if not mid or not self.tg.edit_text(self.chat, mid, *self.panel_view(s)):
+            self.new_panel(s)
+        elif not getset(s, "tg.panel_pinned"):
+            set_setting(s, "tg.panel_pinned", self.tg.pin(self.chat, mid))
+
+    def source_alarm(self, s) -> None:
+        """Bir kaynak 24 saattir çalışmıyorsa günde bir kez haber verir."""
+        today = now().date().isoformat()
+        if getset(s, "tg.last_alarm") == today or getset(s, "radar.paused", False) or not self.app.settings(s)["bildirim"]["aktif"]:
+            return
+        dead = [x for x in s.scalars(select(Source).where(Source.active.is_(True), Source.status == "hata"))
+                if x.last_success and now() - x.last_success > timedelta(hours=24)]
+        if dead:
+            set_setting(s, "tg.last_alarm", today)
+            self.send("🚨 <b>Dikkat:</b> 24 saattir okunamayan kaynak var:\n" + "\n".join(
+                f"• {E(x.name)} (son başarılı {x.last_success:%d.%m %H:%M})" for x in dead),
+                [[{"text": "🩺 Sistemi kontrol et", "callback_data": "cmd:check"}]])
 
     def settings_view(self, s=None):
         b = self.app.settings(s)["bildirim"]
@@ -264,6 +332,14 @@ class Runner:
                 self.send(f"<b>Benzer ilanlar: {E(job.title)}</b>\n\n" + ("\n".join(short(j, e) for j, e in rows) or "Bulunamadı."))
             if reply:
                 self.send(f"{reply}: <i>{E(job.title)}</i>")
+        elif data.startswith("cmd:"):
+            command = BUTTON_COMMANDS.get(data[4:])
+            # cevap gecikince aynı butona üst üste basılabilir: bir turda bir kez cevaplanır
+            control = data[4:] in ("stop", "resume", "mute", "unmute")
+            repeated = self.pressed[-1:] == [data] or (data in self.pressed and not control)
+            self.pressed.append(data)
+            if command and not repeated:
+                self.on_text(s, command)
         elif data.startswith("st:"):
             _, aid, idx = data.split(":")
             a = s.get(Application, int(aid))
@@ -340,6 +416,8 @@ class Runner:
         today = t.date().isoformat()
         if getset(s, "tg.last_daily") == today or (t.hour, t.minute) < (hh, mm):
             return
+        if getset(s, "radar.paused", False) and not st["bildirim"]["aktif"]:
+            return          # acil durdurma: özet de gönderilmez
         set_setting(s, "tg.last_daily", today)
         stt = stats(s, now=t)
         top = find_jobs(s, JobFilter(since_days=1, limit=5), now=t)
@@ -380,6 +458,28 @@ class Runner:
             a.reminder_sent = True
 
 
+def repair_kamu(s, profile, settings) -> dict:
+    """Tek seferlik onarım: KVKK formu ilan metni sanılan ya da 'P93' puan şartı sanılıp elenen kamu ilanları."""
+    from .collectors.announcements import is_boilerplate
+    from .pipeline import evaluate_job, maybe_queue
+    out = {"metin": 0, "yeniden": 0, "sıraya": 0}
+    for j in s.scalars(select(Job).where(Job.sector == "kamu", Job.status == "aktif")).all():
+        ev = j.latest_eval
+        bad_text = is_boilerplate(j.description)
+        kpss_no = ev and any(c.get("ad") == "KPSS" and c.get("durum") == "Karşılamıyor" for c in ev.checks or [])
+        if not (bad_text or kpss_no):
+            continue
+        if bad_text:
+            j.description, j.fields = "", {**(j.fields or {}), "_detay": "özet"}
+            out["metin"] += 1
+        j.content_hash = ""
+        ev = evaluate_job(s, j, profile, settings, None, now())
+        out["yeniden"] += 1
+        if ev and j.first_seen >= now() - timedelta(days=21) and maybe_queue(s, j, ev, settings, "yeni"):
+            out["sıraya"] += 1
+    return out
+
+
 def main() -> int:
     from .app import App, setup_logging
     setup_logging()
@@ -411,23 +511,34 @@ def main() -> int:
                 if final:
                     r.daily(s)
                     r.reminders(s)
+                    r.source_alarm(s)
+                    r.refresh_panel(s)
             s.commit()
             return n, sent
 
         with app.Session() as s:
-            if not getset(s, "tg.commands_set"):
+            if getset(s, "tg.commands_set") != len(COMMANDS):
                 tg.set_commands(COMMANDS)
-                set_setting(s, "tg.commands_set", True)
+                set_setting(s, "tg.commands_set", len(COMMANDS))
+                s.commit()
+            if not getset(s, "radar.repair1"):
+                log.info("Kamu onarımı: %s", repair_kamu(s, app.profile, app.settings(s)))
+                set_setting(s, "radar.repair1", True)
                 s.commit()
             handled, sent0 = talk(s)            # önce hızlı cevap: tarama beklenmez
             if not r.chat:
                 log.warning("Telegram sohbeti henüz bağlı değil: Telegram'da botuna /start yaz.")
             paused = bool(getset(s, "radar.paused", False))
+            force = bool(getset(s, "radar.force", False)) and not paused
+            if force:
+                set_setting(s, "radar.force", False)
+                set_setting(s, "radar.last_force", now().isoformat())
+                s.commit()
         if not paused:
             from .pipeline import scan
             budget = float(os.environ.get("RADAR_SCAN_MINUTES", "14"))
             with app.Session() as s:
-                rep = scan(s, app.due_collectors(), app.profile, app.settings(), app.analyzer(), today=now(),
+                rep = scan(s, app.due_collectors(force=force), app.profile, app.settings(), app.analyzer(), today=now(),
                            deadline=datetime.now() + timedelta(minutes=budget))
             log.info("Tarama: kaynak ok=%d hata=%d alınan=%d yeni=%d sıraya=%d", rep.sources_ok, rep.sources_failed,
                      rep.fetched, rep.new_jobs, rep.queued)
@@ -436,6 +547,8 @@ def main() -> int:
         with app.Session() as s:
             handled2, sent = talk(s, final=True)    # tarama sırasında gelen mesajlar + yeni ilanlar
             log.info("Telegram: %d mesaj işlendi, %d ilan gönderildi.", handled + handled2, sent0 + sent)
+            from .panel import breakdown
+            log.info("Son 3 gün özeti: %s · panel sabit: %s", breakdown(s, now(), 3), getset(s, "tg.panel_pinned"))
             prune(s)
             s.commit()
     except TelegramError as e:

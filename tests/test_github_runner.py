@@ -147,6 +147,17 @@ class FakeTG:
     def edit_buttons(self, *a):
         pass
 
+    def edit_text(self, chat, mid, text, buttons=None):
+        self.edited = getattr(self, "edited", []) + [(mid, text, buttons)]
+        return not getattr(self, "deleted", False)
+
+    def pin(self, chat, mid):
+        self.pinned = getattr(self, "pinned", []) + [mid]
+        return True
+
+    def unpin(self, chat, mid):
+        self.unpinned = getattr(self, "unpinned", []) + [mid]
+
 
 class FakeApp:
     def __init__(self, Session, profile, settings, chat_secret=""):
@@ -256,3 +267,76 @@ def test_telegram_client_hides_token():
     with pytest.raises(TelegramError) as e:
         t.send("1", "merhaba")
     assert "GIZLI" not in str(e.value) and "token yanlış" in str(e.value)
+
+
+# ------------------------------------------------------------------ sabit panel
+def press(n, data, uid=7):
+    return {"update_id": n, "callback_query": {"id": f"c{n}", "data": data, "from": {"id": uid},
+                                               "message": {"chat": {"id": uid}, "message_id": 1}}}
+
+
+def test_panel_is_pinned_once_then_edited_in_place(env):
+    S, app = env
+    tg = FakeTG()
+    r = Runner(app, tg)
+    r.chat = "7"
+    with S() as s:
+        r.refresh_panel(s)
+        r.refresh_panel(s)
+        assert len(tg.sent) == 1 and tg.pinned == [1] and tg.edited[0][0] == 1      # ikinci turda yeni mesaj yok
+        assert "KONTROL PANELİ" in tg.sent[0][1] and len(tg.sent[0][1]) < 4000
+        tg.deleted = True                                                          # kullanıcı paneli sildi
+        r.refresh_panel(s)
+        assert tg.pinned == [1, 2] and getset(s, "tg.panel_id") == 2
+
+
+def test_every_panel_button_works(env):
+    from radar.panel import BUTTON_COMMANDS, panel_buttons
+    S, app = env
+    for paused in (True, False):
+        for notify in (True, False):
+            for b in [b for row in panel_buttons(paused, notify) for b in row]:
+                assert b.get("url", "").startswith("https://github.com/") or b["callback_data"][4:] in BUTTON_COMMANDS
+    for i, name in enumerate(BUTTON_COMMANDS):
+        tg = FakeTG([press(5000 + i, f"cmd:{name}")])
+        r = Runner(app, tg)
+        with S() as s:
+            from radar.db import set_setting
+            set_setting(s, "tg.chat_id", "7")
+            r.handle_updates(s)
+            s.commit()
+        assert tg.sent, name
+        assert not any("bir hata oldu" in t or "tanımıyorum" in t for _, t, _ in tg.sent), name
+
+
+def test_emergency_stop_and_resume(env, monkeypatch):
+    S, app = env
+    import radar.runner as rr
+    from radar.db import set_setting
+    monkeypatch.setattr(rr, "now", lambda: datetime(2026, 11, 22, 21, 0))
+    tg = FakeTG([press(6000, "cmd:stop"), press(6001, "cmd:stop"), press(6002, "cmd:scan")])
+    r = Runner(app, tg)
+    with S() as s:
+        set_setting(s, "tg.chat_id", "7")
+        r.handle_updates(s)
+        assert len(tg.sent) == 2                              # çift basış bir kez cevaplandı
+        assert getset(s, "radar.paused") is True and not getset(s, "radar.force", False)
+        assert r.send_notifications(s) == 0
+        r.daily(s)
+        assert len(tg.sent) == 2                              # durmuşken özet de gitmez
+        assert "ACİL DURDURULDU" in r.panel_view(s)[0]
+        tg.ups = [press(6003, "cmd:resume"), press(6004, "cmd:scan")]
+        r.handle_updates(s)
+        assert getset(s, "radar.paused") is False and getset(s, "radar.force") is True
+        assert r.send_notifications(s) == 1                   # bekleyen ilan kaybolmadı
+
+
+def test_unknown_button_command_is_ignored(env):
+    S, app = env
+    from radar.db import set_setting
+    tg = FakeTG([press(7000, "cmd:sil"), press(7001, "cmd:stop", uid=555)])
+    r = Runner(app, tg)
+    with S() as s:
+        set_setting(s, "tg.chat_id", "7")
+        r.handle_updates(s)
+        assert not tg.sent and not getset(s, "radar.paused", False)

@@ -10,6 +10,7 @@ import hashlib
 import io
 import logging
 import re
+from datetime import datetime
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -32,6 +33,34 @@ def pdf_text(data: bytes, max_pages: int = 25) -> str:
     except Exception as e:  # noqa: BLE001
         log.info("PDF okunamadı: %s", e)
         return ""
+
+
+KVKK = r"6698 sayili|kisisel verilerin korunmasi|veri sorumlusuna basvuru|kvkk"
+
+
+def is_boilerplate(text: str) -> bool:
+    """Sitenin KVKK / aydınlatma formu mu? (ilan metni sanılmamalı)"""
+    f = fold((text or "")[:2500])
+    return bool(re.search(r"veri sorumlusuna basvuru formu|aydinlatma metni", f)) and len(re.findall(KVKK, f)) >= 2
+
+
+def ad_pdfs(html: str, base: str) -> list[str]:
+    """Sayfadaki ilana ait PDF bağlantıları; KVKK, gizlilik, çerez gibi site belgeleri hariç."""
+    out = []
+    for a in BeautifulSoup(html, "html.parser").find_all("a", href=True):
+        href = a["href"]
+        if not href.lower().split("?")[0].endswith(".pdf"):
+            continue
+        if re.search(r"kvkk|kisisel|aydinlatma|gizlilik|cerez|veri[-_ ]?sorumlu", fold(f"{href} {a.get_text(' ', strip=True)}")):
+            continue
+        out.append(urljoin(base, href))
+    return out
+
+
+def page_deadline(html: str) -> datetime | None:
+    from ..kamu import find_deadline
+    d = find_deadline(BeautifulSoup(html, "html.parser").get_text(" ", strip=True))
+    return datetime.fromisoformat(d) if d else None
 
 
 def page_body(html: str) -> str:
@@ -111,12 +140,15 @@ class AnnouncementCollector(Collector):
                         else:
                             d = self.http.get(href)
                             text = page_body(d.text)
-                            if len(text) < 600:   # metin kısa ise ekli PDF'e bak
-                                ds = BeautifulSoup(d.text, "html.parser")
-                                pdfs = [urljoin(href, x["href"]) for x in ds.find_all("a", href=True)
-                                        if x["href"].lower().split("?")[0].endswith(".pdf")]
-                                if pdfs:
-                                    text += "\n" + pdf_text(self.http.get(pdfs[0]).content)
+                            readable = len(text) >= 600
+                            if not readable:   # metin kısa ise ilanın ekli PDF'ine bak
+                                pdfs = ad_pdfs(d.text, href)
+                                extra = pdf_text(self.http.get(pdfs[0]).content) if pdfs else ""
+                                if len(extra) > 300 and not is_boilerplate(extra):
+                                    text, readable = text + "\n" + extra, True
+                            post.deadline = page_deadline(d.text)
+                            if not readable:   # şartlar yalnızca görselde: menü metni şart sanılmasın
+                                text = ""
                             post.description = text[:20000]
                             h1 = BeautifulSoup(d.text, "html.parser").find("h1")
                             if h1 and len(h1.get_text(strip=True)) > 8:
