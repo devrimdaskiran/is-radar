@@ -20,6 +20,13 @@ BUTTON_COMMANDS = {n: "/" + n for n in (
     "mute", "unmute", "stop", "resume", "settings")}
 
 
+NAMES = {"site_listeleri": "Kariyer.net + Eleman.net", "kamu_duyurulari": "Kamu ilanları", "jooble": "Jooble"}
+
+
+def nice(name: str) -> str:
+    return NAMES.get(name, name)
+
+
 def mode(paused: bool, notify: bool) -> str:
     if paused and not notify:
         return "🛑 <b>ACİL DURDURULDU</b> (tarama ve bildirim kapalı)"
@@ -76,7 +83,7 @@ def panel_text(s, now: datetime, paused: bool, settings: dict) -> str:
     used, bad = _sources(s)
     ls = last_sent(s)
     waiting = s.scalar(select(func.count()).select_from(Notification).where(Notification.sent_at.is_(None))) or 0
-    src = f"{len(used) - len(bad)}/{len(used)} çalışıyor" + (f" · ⚠️ {E(', '.join(x.name for x in bad))}" if bad else "")
+    src = f"{len(used) - len(bad)}/{len(used)} çalışıyor" + (f" · ⚠️ {E(', '.join(nice(x.name) for x in bad))}" if bad else "")
     lines = [
         "📌 <b>İŞ RADARI | KONTROL PANELİ</b>", "",
         mode(paused, b["aktif"]),
@@ -123,7 +130,7 @@ def check_text(s, now: datetime, paused: bool, settings: dict) -> str:
            "✅ Telegram bağlantısı (bu mesaj geldiğine göre)", "✅ Kayıtlar açılıyor"]
     for x in used:
         ok = x not in bad
-        out.append(f"{'✅' if ok else '🔴'} {E(x.name)}: " + (f"son başarılı {x.last_success:%d.%m %H:%M}" if x.last_success else "henüz çalışmadı"))
+        out.append(f"{'✅' if ok else '🔴'} {E(nice(x.name))}: " + (f"son başarılı {x.last_success:%d.%m %H:%M}" if x.last_success else "henüz çalışmadı"))
         if x.last_error:
             out.append(f"    ⚠️ {E(x.last_error[:160])}")
     out.append(f"{'✅' if ai and sum(ai) >= len(ai) / 2 else '➖'} Yapay zekâ: son 3 günde {len(ai)} analiz, {sum(ai)} başarılı")

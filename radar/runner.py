@@ -337,7 +337,7 @@ class Runner:
             # cevap gecikince aynı butona üst üste basılabilir: bir turda bir kez cevaplanır
             control = data[4:] in ("stop", "resume", "mute", "unmute")
             repeated = self.pressed[-1:] == [data] or (data in self.pressed and not control)
-            self.pressed.append(data)
+            self.pressed = [data] if control else self.pressed + [data]   # durum değişince eski basışlar unutulur
             if command and not repeated:
                 self.on_text(s, command)
         elif data.startswith("st:"):

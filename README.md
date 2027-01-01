@@ -62,3 +62,9 @@ Bot dönemsel çalıştığı için cevaplar birkaç dakika (en fazla bir sonrak
 - `tests/`: 71 test (gerçek Gaziantep ilanlarından alınmış örneklerle)
 
 Bilgisayarda sürekli çalışan bot sürümü de mevcuttur (`python -m radar run`), ama gerekli değildir.
+
+## Sabit kontrol paneli
+
+Telegram sohbetinin en üstünde tek bir mesaj sabit durur ve her turda yerinde güncellenir: çalışma durumu, son tur, son bildirim
+ve son 7 günün özeti. Altındaki butonlar komut yazmadan çalışır (🛑 Acil durdur, ▶️ Devam ettir, 🔄 Hemen tara, 🩺 Sistemi kontrol et,
+👀 Elle bakılacaklar...). Panel silinirse sonraki turda yeniden gelir; `/panel` de yenisini gönderir.
